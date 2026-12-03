@@ -5,21 +5,18 @@ const app = express();
 app.use(cors());
 
 const KKPHIM_API = "https://phimapi.com";
-const YANHH3D_DOMAIN = "https://yanhh3d.ee";
+const NGUONC_API = "https://phim.nguonc.com/api";
 
-const YAN_HEADERS = {
+const COMMON_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Referer": `${YANHH3D_DOMAIN}/`,
-    "Origin": YANHH3D_DOMAIN,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7"
+    "Accept": "application/json, text/html, */*"
 };
 
 async function fetchWithTimeout(url, options = {}, timeout = 6000) {
     const controller = new AbortController();
     const id = setTimeout(() => controller.abort(), timeout);
     try {
-        const res = await fetch(url, { ...options, signal: controller.signal });
+        const res = await fetch(url, { ...options, headers: { ...COMMON_HEADERS, ...options.headers }, signal: controller.signal });
         clearTimeout(id);
         return res;
     } catch (e) {
@@ -28,57 +25,27 @@ async function fetchWithTimeout(url, options = {}, timeout = 6000) {
     }
 }
 
-function parseYanCards(html) {
-    const metas = [];
-    const blocks = html.split('class="film-poster"');
-    for (let i = 1; i < blocks.length; i++) {
-        const block = blocks[i].slice(0, 1500);
-        const imgMatch = block.match(/<img[^>]+(?:data-src|src)="([^"]+)"/i);
-        const linkMatch = block.match(/<a[^>]+href="([^"]+)"[^>]+class="film-poster-ahref"[^>]+title="([^"]+)"/i)
-            || block.match(/<a[^>]+title="([^"]+)"[^>]+href="([^"]+)"[^>]+class="film-poster-ahref"/i);
-
-        if (imgMatch && linkMatch) {
-            const isHrefFirst = linkMatch[1].startsWith("http") || linkMatch[1].startsWith("/");
-            const fullUrl = isHrefFirst ? linkMatch[1] : linkMatch[2];
-            const title = (isHrefFirst ? linkMatch[2] : linkMatch[1]).trim();
-
-            const relPath = fullUrl.replace(YANHH3D_DOMAIN, "").replace(/^\/|\/$/g, "");
-            const encodedId = `yan:${relPath.replace(/\//g, "~")}`;
-
-            if (relPath && !metas.some(m => m.id === encodedId)) {
-                metas.push({
-                    id: encodedId,
-                    type: "series",
-                    name: title,
-                    poster: imgMatch[1].startsWith("http") ? imgMatch[1] : `${YANHH3D_DOMAIN}${imgMatch[1]}`
-                });
-            }
-        }
-    }
-    return metas;
-}
-
 // 1. Manifest
 app.get("/manifest.json", (req, res) => {
     res.json({
-        id: "org.nuvio.vn.kkphim.yanhh3d.v8",
-        version: "1.0.8",
-        name: "Phim Việt & YanHH3D 4K",
-        description: "Nguồn phát tổng hợp KKPhim và YanHH3D.ee (Vietsub & Thuyết Minh 4K)",
+        id: "org.nuvio.vn.kkphim.nguonc.v2",
+        version: "2.0.0",
+        name: "Phim Việt Tổng Hợp (KKPhim + NguonC)",
+        description: "Nguồn phát tốc độ cao từ KKPhim và NguonC (Vietsub, Thuyết Minh, Lồng Tiếng)",
         resources: ["catalog", "meta", "stream"],
         types: ["movie", "series"],
-        idPrefixes: ["kk:", "yan:", "tt", "tmdb"],
+        idPrefixes: ["kk:", "nc:", "tt", "tmdb"],
         catalogs: [
-            {
-                type: "series",
-                id: "yan-hh3d",
-                name: "YanHH3D - Hoạt Hình 3D 4K",
-                extra: [{ name: "search" }, { name: "skip" }]
-            },
             {
                 type: "series",
                 id: "kk-hh3d",
                 name: "KKPhim - Hoạt Hình 3D",
+                extra: [{ name: "search" }, { name: "skip" }]
+            },
+            {
+                type: "series",
+                id: "nc-hh3d",
+                name: "NguonC - Hoạt Hình",
                 extra: [{ name: "search" }, { name: "skip" }]
             },
             {
@@ -88,16 +55,28 @@ app.get("/manifest.json", (req, res) => {
                 extra: [{ name: "search" }, { name: "skip" }]
             },
             {
+                type: "series",
+                id: "nc-phimbo",
+                name: "NguonC - Phim Bộ",
+                extra: [{ name: "search" }, { name: "skip" }]
+            },
+            {
                 type: "movie",
                 id: "kk-phimle",
                 name: "KKPhim - Phim Lẻ",
+                extra: [{ name: "search" }, { name: "skip" }]
+            },
+            {
+                type: "movie",
+                id: "nc-phimle",
+                name: "NguonC - Phim Lẻ",
                 extra: [{ name: "search" }, { name: "skip" }]
             }
         ]
     });
 });
 
-// 2. Xử lý Catalog
+// 2. Xử lý Catalog (Danh mục & Tìm kiếm)
 app.get("/catalog/:type/:id/:extra?.json", async (req, res) => {
     try {
         const { type, id } = req.params;
@@ -106,25 +85,35 @@ app.get("/catalog/:type/:id/:extra?.json", async (req, res) => {
         const skip = parseInt(params.get("skip") || "0", 10);
         const page = Math.floor(skip / 20) + 1;
 
-        if (id === "yan-hh3d") {
-            let url = `${YANHH3D_DOMAIN}/yanhh3d-moi-cap-nhat/page/${page}/`;
+        // --- XỬ LÝ DANH MỤC NGUONC ---
+        if (id.startsWith("nc-")) {
+            let ncUrl = "";
             if (search) {
-                url = `${YANHH3D_DOMAIN}/?s=${encodeURIComponent(search)}`;
-            } else if (page === 1) {
-                url = `${YANHH3D_DOMAIN}/yanhh3d-moi-cap-nhat`;
+                ncUrl = `${NGUONC_API}/films/search?keyword=${encodeURIComponent(search)}`;
+            } else if (id === "nc-hh3d") {
+                ncUrl = `${NGUONC_API}/films/the-loai/hoat-hinh?page=${page}`;
+            } else if (id === "nc-phimbo") {
+                ncUrl = `${NGUONC_API}/films/danh-sach/phim-bo?page=${page}`;
+            } else {
+                ncUrl = `${NGUONC_API}/films/danh-sach/phim-le?page=${page}`;
             }
 
-            const htmlRes = await fetchWithTimeout(url, { headers: YAN_HEADERS });
-            const html = await htmlRes.text();
-            let metas = parseYanCards(html);
+            const response = await fetchWithTimeout(ncUrl);
+            const data = await response.json();
+            const items = data?.items || [];
 
-            if (metas.length === 0 && !search) {
-                const homeRes = await fetchWithTimeout(YANHH3D_DOMAIN, { headers: YAN_HEADERS });
-                metas = parseYanCards(await homeRes.text());
-            }
+            const metas = items.map(item => ({
+                id: `nc:${item.slug}`,
+                type: type,
+                name: item.name,
+                poster: item.thumb_url || item.poster_url || "",
+                releaseInfo: String(item.year || "")
+            }));
+
             return res.json({ metas });
         }
 
+        // --- XỬ LÝ DANH MỤC KKPHIM ---
         let kkUrl = "";
         if (search) {
             kkUrl = `${KKPHIM_API}/v1/api/tim-kiem?keyword=${encodeURIComponent(search)}&limit=20`;
@@ -156,64 +145,58 @@ app.get("/catalog/:type/:id/:extra?.json", async (req, res) => {
     }
 });
 
-// 3. Xử lý Meta
+// 3. Xử lý Meta (Thông tin chi tiết & Danh sách tập)
 app.get("/meta/:type/:id.json", async (req, res) => {
     try {
         const { type, id } = req.params;
 
-        if (id.startsWith("yan:")) {
-            const relPath = id.replace("yan:", "").replace(/~/g, "/");
-            const filmUrl = `${YANHH3D_DOMAIN}/${relPath}`;
-            const htmlRes = await fetchWithTimeout(filmUrl, { headers: YAN_HEADERS });
-            const html = await htmlRes.text();
+        // --- META TỪ NGUONC ---
+        if (id.startsWith("nc:")) {
+            const slug = id.replace("nc:", "");
+            const response = await fetchWithTimeout(`${NGUONC_API}/film/${slug}`);
+            const data = await response.json();
+            const movie = data?.movie;
+            if (!movie) return res.json({ meta: null });
 
-            const titleMatch = html.match(/<h1[^>]*>([^<]+)<\/h1>/i);
-            const posterMatch = html.match(/property="og:image"\s+content="([^"]+)"/i);
-            const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i);
-
+            const episodes = movie.episodes || [];
             const videos = [];
-            const epRegex = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-            let epMatch;
-            while ((epMatch = epRegex.exec(html)) !== null) {
-                const href = epMatch[1];
-                const label = epMatch[2].replace(/<[^>]*>?/gm, "").trim();
-                if (/tap-\d+/i.test(href) || /^Tập\s*\d+/i.test(label)) {
-                    const numMatch = href.match(/tap-(\d+)/i) || label.match(/(\d+)/);
-                    const epNum = numMatch ? parseInt(numMatch[1], 10) : videos.length + 1;
-                    const epRelPath = href.replace(YANHH3D_DOMAIN, "").replace(/^\/|\/$/g, "");
 
-                    if (!videos.some(v => v.episode === epNum)) {
-                        videos.push({
-                            id: `yan:${relPath.replace(/\//g, "~")}:${epRelPath.replace(/\//g, "~")}`,
-                            title: label || `Tập ${epNum}`,
-                            season: 1,
-                            episode: epNum
-                        });
-                    }
-                }
+            if (episodes.length > 0 && episodes[0].items) {
+                episodes[0].items.forEach((ep, idx) => {
+                    videos.push({
+                        id: `nc:${slug}:${ep.slug}`,
+                        title: ep.name ? `Tập ${ep.name}` : `Tập ${idx + 1}`,
+                        season: 1,
+                        episode: idx + 1
+                    });
+                });
             }
-            videos.sort((a, b) => a.episode - b.episode);
 
             return res.json({
                 meta: {
                     id: id,
-                    type: "series",
-                    name: titleMatch ? titleMatch[1].trim() : relPath.split("/").pop(),
-                    poster: posterMatch ? posterMatch[1] : "",
-                    description: descMatch ? descMatch[1] : "",
-                    videos: videos
+                    type: type,
+                    name: movie.name,
+                    poster: movie.thumb_url || movie.poster_url,
+                    background: movie.poster_url || movie.thumb_url,
+                    description: movie.description?.replace(/<[^>]*>?/gm, ""),
+                    releaseInfo: String(movie.year || ""),
+                    videos: type === "series" ? videos : undefined
                 }
             });
         }
 
+        // --- META TỪ KKPHIM ---
         if (id.startsWith("kk:")) {
             const slug = id.replace("kk:", "");
             const response = await fetchWithTimeout(`${KKPHIM_API}/phim/${slug}`);
             const data = await response.json();
-            const movie = data.movie;
-            const episodes = data.episodes || [];
+            const movie = data?.movie;
+            if (!movie) return res.json({ meta: null });
 
+            const episodes = data.episodes || [];
             const videos = [];
+
             if (episodes.length > 0 && episodes[0].server_data) {
                 episodes[0].server_data.forEach((ep, idx) => {
                     videos.push({
@@ -245,8 +228,9 @@ app.get("/meta/:type/:id.json", async (req, res) => {
     }
 });
 
-// --- HÀM LẤY LUỒNG PHÁT (STREAM) ---
+// --- CÁC HÀM LẤY LUỒNG PHÁT (STREAM) ---
 
+// 1. Lấy stream từ KKPhim theo slug
 async function getKKPhimBySlug(slug, type, targetEp) {
     try {
         const detailRes = await fetchWithTimeout(`${KKPHIM_API}/phim/${slug}`);
@@ -276,138 +260,90 @@ async function getKKPhimBySlug(slug, type, targetEp) {
     }
 }
 
-async function searchKKPhim(query, type, episode) {
+// 2. Bóc tách link .m3u8 từ embed của NguonC
+async function resolveNguonCEmbed(embedUrl) {
     try {
-        const searchRes = await fetchWithTimeout(`${KKPHIM_API}/v1/api/tim-kiem?keyword=${encodeURIComponent(query)}&limit=3`);
-        const searchJson = await searchRes.json();
-        const items = searchJson?.data?.items || [];
-        if (items.length === 0) return [];
-        return await getKKPhimBySlug(items[0].slug, type, episode);
+        if (!embedUrl) return null;
+        if (embedUrl.includes(".m3u8")) return embedUrl;
+
+        const res = await fetchWithTimeout(embedUrl, {
+            headers: { "Referer": "https://phim.nguonc.com/" }
+        });
+        const html = await res.text();
+        const cleanHtml = html.replace(/\\\//g, "/");
+        const m3u8Match = cleanHtml.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/i);
+        return m3u8Match ? m3u8Match[1] : null;
     } catch (e) {
-        return [];
+        return null;
     }
 }
 
-// Bóc tách link phát từ trang embed (streamfree.vip hoặc tương đương)
-async function resolveEmbedToStream(embedUrl, watchUrl, serverLabel, chapterSt) {
-    const fullEmbedUrl = embedUrl.startsWith("//") ? `https:${embedUrl}` : embedUrl;
-    const embedRes = await fetchWithTimeout(fullEmbedUrl, {
-        headers: { ...YAN_HEADERS, "Referer": watchUrl }
-    });
-    const embedHtml = await embedRes.text();
-    const embedOrigin = new URL(fullEmbedUrl).origin;
-
-    // Tìm link .m3u8 hoặc .mp4 (kể cả dạng escape \/ trong chuỗi JSON/JS)
-    const cleanHtml = embedHtml.replace(/\\\//g, "/");
-    const mediaMatch = cleanHtml.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
-
-    if (mediaMatch) {
-        return {
-            name: "YanHH3D",
-            title: `${serverLabel} (${chapterSt.toUpperCase()})`,
-            url: mediaMatch[1],
-            behaviorHints: {
-                notWebReady: true,
-                proxyHeaders: {
-                    request: {
-                        "Referer": `${embedOrigin}/`,
-                        "Origin": embedOrigin,
-                        "User-Agent": YAN_HEADERS["User-Agent"]
-                    }
-                }
-            }
-        };
-    }
-    return null;
-}
-
-// Giải mã player của YanHH3D qua API /player/player.php
-async function extractYanStreams(watchUrl) {
+// 3. Lấy stream từ NguonC theo slug
+async function getNguonCBySlug(slug, type, targetEp) {
     try {
-        const watchRes = await fetchWithTimeout(watchUrl, { headers: YAN_HEADERS });
-        const watchHtml = await watchRes.text();
+        const detailRes = await fetchWithTimeout(`${NGUONC_API}/film/${slug}`);
+        const detailJson = await detailRes.json();
+        const episodes = detailJson?.movie?.episodes || [];
+        const results = [];
 
-        // 1. Lấy post_id từ thẻ tập bất kỳ trong danh sách
-        const postId = watchHtml.match(/data-post-id="(\d+)"/i)?.[1];
-        // Lấy chapter_st từ URL hiện tại (vd: .../tap-1.html -> tap-1)
-        const chapterSt = watchUrl.match(/\/(tap-[^\/\.]+)/i)?.[1] || "tap-1";
+        await Promise.all(episodes.map(async (server) => {
+            const items = server.items || [];
+            const found = items.find(ep => {
+                if (type === "movie") return true;
+                if (ep.slug === targetEp) return true;
+                const epNum = String(ep.name || "").replace(/\D/g, "");
+                return epNum === String(targetEp);
+            }) || items[0];
 
-        if (!postId) return [];
-
-        // 2. Lấy danh sách các nút server thực tế trên trang
-        const serverBtns = [...watchHtml.matchAll(/<[^>]+class="[^"]*btn3dsv[^"]*"[^>]*>([\s\S]*?)<\/[^>]+>/gi)];
-        const serversToFetch = serverBtns.length > 0
-            ? serverBtns.map(m => ({
-                type: m[0].match(/data-type="([^"]+)"/i)?.[1] || "tiktik",
-                label: m[1].replace(/<[^>]*>?/gm, "").trim() || "Server"
-            }))
-            : [
-                { type: "vip4ktm", label: "Thuyết minh 4K" },
-                { type: "vip4k", label: "Vietsub 4K" },
-                { type: "tiktm", label: "Thuyết minh 1080" },
-                { type: "tiktik", label: "Vietsub 1080" }
-            ];
-
-        const streams = [];
-        const ajaxHeaders = {
-            ...YAN_HEADERS,
-            "Referer": watchUrl,
-            "X-Requested-With": "XMLHttpRequest"
-        };
-
-        // 3. Gọi song song tới /player/player.php cho từng server
-        await Promise.all(serversToFetch.map(async (srv) => {
-            try {
-                const playerApiUrl = `${YANHH3D_DOMAIN}/player/player.php?action=dox_ajax_player&post_id=${postId}&chapter_st=${encodeURIComponent(chapterSt)}&type=${encodeURIComponent(srv.type)}&sv=1`;
-                const apiRes = await fetchWithTimeout(playerApiUrl, { headers: ajaxHeaders });
-                const playerHtml = await apiRes.text();
-
-                // Trường hợp A: Trả về link trực tiếp
-                const directMatch = playerHtml.replace(/\\\//g, "/").match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
-                if (directMatch) {
-                    streams.push({
-                        name: "YanHH3D",
-                        title: `${srv.label} (${chapterSt.toUpperCase()})`,
-                        url: directMatch[1],
-                        behaviorHints: { notWebReady: true, proxyHeaders: { request: { "Referer": `${YANHH3D_DOMAIN}/`, "User-Agent": YAN_HEADERS["User-Agent"] } } }
+            if (found) {
+                // Ưu tiên link m3u8 trực tiếp nếu có, không thì giải mã từ embed
+                const m3u8Url = found.m3u8 || await resolveNguonCEmbed(found.embed);
+                if (m3u8Url) {
+                    results.push({
+                        name: "NguonC",
+                        title: `${server.server_name} - Tập ${found.name} [HLS]`,
+                        url: m3u8Url
                     });
-                    return;
                 }
-
-                // Trường hợp B: Trả về thẻ <iframe> (như streamfree.vip)
-                const iframeSrc = playerHtml.match(/<iframe[^>]+src="([^"]+)"/i)?.[1];
-                if (iframeSrc && iframeSrc !== "about:blank") {
-                    const resolved = await resolveEmbedToStream(iframeSrc, watchUrl, srv.label, chapterSt);
-                    if (resolved) streams.push(resolved);
-                }
-            } catch (err) {
-                // Bỏ qua server lỗi
             }
         }));
 
-        return streams;
+        return results;
     } catch (e) {
         return [];
     }
 }
 
-async function searchYanHH3D(query, episode) {
-    try {
-        const searchRes = await fetchWithTimeout(`${YANHH3D_DOMAIN}/?s=${encodeURIComponent(query)}`, { headers: YAN_HEADERS });
-        const cards = parseYanCards(await searchRes.text());
-        if (cards.length === 0) return [];
+// 4. Tìm kiếm chéo trên cả 2 nguồn khi mở phim từ TMDB / Cinemeta
+async function searchAllSources(query, type, episode) {
+    const cleanQuery = query.trim();
 
-        const relPath = cards[0].id.replace("yan:", "").replace(/~/g, "/");
-        const filmHtml = await (await fetchWithTimeout(`${YANHH3D_DOMAIN}/${relPath}`, { headers: YAN_HEADERS })).text();
-        const epRegex = new RegExp(`href="([^"]*tap-${episode}[^"]*)"`, "i");
-        const epMatch = filmHtml.match(epRegex);
-        if (!epMatch) return [];
+    const kkPromise = (async () => {
+        try {
+            const res = await fetchWithTimeout(`${KKPHIM_API}/v1/api/tim-kiem?keyword=${encodeURIComponent(cleanQuery)}&limit=3`);
+            const json = await res.json();
+            const items = json?.data?.items || [];
+            if (items.length === 0) return [];
+            return await getKKPhimBySlug(items[0].slug, type, episode);
+        } catch (e) {
+            return [];
+        }
+    })();
 
-        const watchUrl = epMatch[1].startsWith("http") ? epMatch[1] : `${YANHH3D_DOMAIN}${epMatch[1]}`;
-        return await extractYanStreams(watchUrl);
-    } catch (e) {
-        return [];
-    }
+    const ncPromise = (async () => {
+        try {
+            const res = await fetchWithTimeout(`${NGUONC_API}/films/search?keyword=${encodeURIComponent(cleanQuery)}`);
+            const json = await res.json();
+            const items = json?.items || [];
+            if (items.length === 0) return [];
+            return await getNguonCBySlug(items[0].slug, type, episode);
+        } catch (e) {
+            return [];
+        }
+    })();
+
+    const [kkStreams, ncStreams] = await Promise.all([kkPromise, ncPromise]);
+    return [...kkStreams, ...ncStreams];
 }
 
 // 4. Endpoint Stream
@@ -416,17 +352,19 @@ app.get("/stream/:type/:id.json", async (req, res) => {
         const { type, id } = req.params;
         const parts = id.split(":");
 
-        if (parts[0] === "yan") {
-            const watchRelPath = (parts[2] || parts[1]).replace(/~/g, "/");
-            const streams = await extractYanStreams(`${YANHH3D_DOMAIN}/${watchRelPath}`);
-            return res.json({ streams });
-        }
-
+        // Trường hợp mở trực tiếp từ danh mục KKPhim
         if (parts[0] === "kk") {
             const streams = await getKKPhimBySlug(parts[1], type, parts[2] || "full");
             return res.json({ streams });
         }
 
+        // Trường hợp mở trực tiếp từ danh mục NguonC
+        if (parts[0] === "nc") {
+            const streams = await getNguonCBySlug(parts[1], type, parts[2] || "full");
+            return res.json({ streams });
+        }
+
+        // Trường hợp mở từ danh mục quốc tế (TMDB / IMDb) -> Tìm đồng thời cả KKPhim và NguonC
         let searchTitle = "";
         const episode = parts[parts.length - 1] || 1;
 
@@ -445,33 +383,14 @@ app.get("/stream/:type/:id.json", async (req, res) => {
 
         if (!searchTitle) return res.json({ streams: [] });
 
-        const [yanStreams, kkStreams] = await Promise.all([
-            searchYanHH3D(searchTitle, episode),
-            searchKKPhim(searchTitle, type, episode)
-        ]);
-
-        res.json({ streams: [...yanStreams, ...kkStreams] });
+        const streams = await searchAllSources(searchTitle, type, episode);
+        res.json({ streams });
     } catch (e) {
         res.json({ streams: [] });
     }
 });
 
-// Route dự phòng kiểm tra nội dung trang embed streamfree.vip
-app.get("/debug-embed", async (req, res) => {
-    try {
-        const headers = { ...YAN_HEADERS, "Referer": "https://streamfree.vip/embed/vt/LA9Wufv6" };
-        const jsApp = await (await fetchWithTimeout("https://streamfree.vip/public/static/app.15de130c.js", { headers })).text();
-
-        res.json({
-            head: jsApp.slice(0, 1500),
-            tail: jsApp.slice(-3500)
-        });
-    } catch (e) {
-        res.json({ error: e.message });
-    }
-});
-
-app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.8 is running!"));
+app.get("/", (req, res) => res.send("KKPhim & NguonC Addon v2.0.0 is running!"));
 
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
