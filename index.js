@@ -28,7 +28,6 @@ async function fetchWithTimeout(url, options = {}, timeout = 6000) {
     }
 }
 
-// Bóc tách danh sách thẻ .film-poster của yanhh3d.ee
 function parseYanCards(html) {
     const metas = [];
     const blocks = html.split('class="film-poster"');
@@ -62,10 +61,10 @@ function parseYanCards(html) {
 // 1. Manifest
 app.get("/manifest.json", (req, res) => {
     res.json({
-        id: "org.nuvio.vn.kkphim.yanhh3d.v7",
-        version: "1.0.7",
-        name: "Phim Việt & YanHH3D",
-        description: "Nguồn phát tổng hợp KKPhim và YanHH3D.ee 4K",
+        id: "org.nuvio.vn.kkphim.yanhh3d.v8",
+        version: "1.0.8",
+        name: "Phim Việt & YanHH3D 4K",
+        description: "Nguồn phát tổng hợp KKPhim và YanHH3D.ee (Vietsub & Thuyết Minh 4K)",
         resources: ["catalog", "meta", "stream"],
         types: ["movie", "series"],
         idPrefixes: ["kk:", "yan:", "tt", "tmdb"],
@@ -289,32 +288,65 @@ async function searchKKPhim(query, type, episode) {
     }
 }
 
+// Bóc tách link phát từ trang embed (streamfree.vip hoặc tương đương)
+async function resolveEmbedToStream(embedUrl, watchUrl, serverLabel, chapterSt) {
+    const fullEmbedUrl = embedUrl.startsWith("//") ? `https:${embedUrl}` : embedUrl;
+    const embedRes = await fetchWithTimeout(fullEmbedUrl, {
+        headers: { ...YAN_HEADERS, "Referer": watchUrl }
+    });
+    const embedHtml = await embedRes.text();
+    const embedOrigin = new URL(fullEmbedUrl).origin;
+
+    // Tìm link .m3u8 hoặc .mp4 (kể cả dạng escape \/ trong chuỗi JSON/JS)
+    const cleanHtml = embedHtml.replace(/\\\//g, "/");
+    const mediaMatch = cleanHtml.match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
+
+    if (mediaMatch) {
+        return {
+            name: "YanHH3D",
+            title: `${serverLabel} (${chapterSt.toUpperCase()})`,
+            url: mediaMatch[1],
+            behaviorHints: {
+                notWebReady: true,
+                proxyHeaders: {
+                    request: {
+                        "Referer": `${embedOrigin}/`,
+                        "Origin": embedOrigin,
+                        "User-Agent": YAN_HEADERS["User-Agent"]
+                    }
+                }
+            }
+        };
+    }
+    return null;
+}
+
 // Giải mã player của YanHH3D qua API /player/player.php
 async function extractYanStreams(watchUrl) {
     try {
         const watchRes = await fetchWithTimeout(watchUrl, { headers: YAN_HEADERS });
         const watchHtml = await watchRes.text();
 
-        // 1. Lấy post_id, chapter_st, sv từ thẻ tập đang active (.ssl-item.ep-item.active)
-        const activeTag = watchHtml.match(/<a[^>]+class="[^"]*ep-item[^"]*active[^"]*"[^>]*>/i)?.[0]
-            || watchHtml.match(/<a[^>]+data-post-id="[^"]+"[^>]*>/i)?.[0];
+        // 1. Lấy post_id từ thẻ tập bất kỳ trong danh sách
+        const postId = watchHtml.match(/data-post-id="(\d+)"/i)?.[1];
+        // Lấy chapter_st từ URL hiện tại (vd: .../tap-1.html -> tap-1)
+        const chapterSt = watchUrl.match(/\/(tap-[^\/\.]+)/i)?.[1] || "tap-1";
 
-        if (!activeTag) return [];
+        if (!postId) return [];
 
-        const postId = activeTag.match(/data-post-id="([^"]+)"/i)?.[1];
-        const chapterSt = activeTag.match(/data-ep="([^"]+)"/i)?.[1];
-        const sv = activeTag.match(/data-sv="([^"]+)"/i)?.[1] || "1";
-
-        if (!postId || !chapterSt) return [];
-
-        // 2. Lấy danh sách các nút server trong #list_sv
+        // 2. Lấy danh sách các nút server thực tế trên trang
         const serverBtns = [...watchHtml.matchAll(/<[^>]+class="[^"]*btn3dsv[^"]*"[^>]*>([\s\S]*?)<\/[^>]+>/gi)];
         const serversToFetch = serverBtns.length > 0
             ? serverBtns.map(m => ({
-                type: m[0].match(/data-type="([^"]+)"/i)?.[1] || "",
-                label: m[1].replace(/<[^>]*>?/gm, "").trim() || "Server 4K"
+                type: m[0].match(/data-type="([^"]+)"/i)?.[1] || "tiktik",
+                label: m[1].replace(/<[^>]*>?/gm, "").trim() || "Server"
             }))
-            : [{ type: "1", label: "Mặc định" }];
+            : [
+                { type: "vip4ktm", label: "Thuyết minh 4K" },
+                { type: "vip4k", label: "Vietsub 4K" },
+                { type: "tiktm", label: "Thuyết minh 1080" },
+                { type: "tiktik", label: "Vietsub 1080" }
+            ];
 
         const streams = [];
         const ajaxHeaders = {
@@ -326,50 +358,30 @@ async function extractYanStreams(watchUrl) {
         // 3. Gọi song song tới /player/player.php cho từng server
         await Promise.all(serversToFetch.map(async (srv) => {
             try {
-                const playerApiUrl = `${YANHH3D_DOMAIN}/player/player.php?action=dox_ajax_player&post_id=${postId}&chapter_st=${chapterSt}&type=${encodeURIComponent(srv.type)}&sv=${sv}`;
+                const playerApiUrl = `${YANHH3D_DOMAIN}/player/player.php?action=dox_ajax_player&post_id=${postId}&chapter_st=${encodeURIComponent(chapterSt)}&type=${encodeURIComponent(srv.type)}&sv=1`;
                 const apiRes = await fetchWithTimeout(playerApiUrl, { headers: ajaxHeaders });
                 const playerHtml = await apiRes.text();
 
-                // Trường hợp 1: Trả về trực tiếp link .m3u8 hoặc .mp4
-                const directM3u8 = playerHtml.match(/(https?:\/\/[^"'\s\\]+\.(?:m3u8|mp4)[^"'\s\\]*)/i);
-                if (directM3u8) {
+                // Trường hợp A: Trả về link trực tiếp
+                const directMatch = playerHtml.replace(/\\\//g, "/").match(/(https?:\/\/[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*)/i);
+                if (directMatch) {
                     streams.push({
                         name: "YanHH3D",
-                        title: `${srv.label} - Tập ${chapterSt} [HLS]`,
-                        url: directM3u8[1].replace(/\\/g, ""),
+                        title: `${srv.label} (${chapterSt.toUpperCase()})`,
+                        url: directMatch[1],
                         behaviorHints: { notWebReady: true, proxyHeaders: { request: { "Referer": `${YANHH3D_DOMAIN}/`, "User-Agent": YAN_HEADERS["User-Agent"] } } }
                     });
                     return;
                 }
 
-                // Trường hợp 2: Trả về thẻ <iframe> nhúng trình phát
+                // Trường hợp B: Trả về thẻ <iframe> (như streamfree.vip)
                 const iframeSrc = playerHtml.match(/<iframe[^>]+src="([^"]+)"/i)?.[1];
-                if (iframeSrc) {
-                    const fullIframeUrl = iframeSrc.startsWith("//") ? `https:${iframeSrc}` : iframeSrc;
-                    const iframeRes = await fetchWithTimeout(fullIframeUrl, { headers: { ...YAN_HEADERS, Referer: watchUrl } });
-                    const iframeHtml = await iframeRes.text();
-                    const subM3u8 = iframeHtml.match(/(https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*)/i);
-                    if (subM3u8) {
-                        const iframeOrigin = new URL(fullIframeUrl).origin;
-                        streams.push({
-                            name: "YanHH3D",
-                            title: `${srv.label} - Tập ${chapterSt} [4K]`,
-                            url: subM3u8[1].replace(/\\/g, ""),
-                            behaviorHints: {
-                                notWebReady: true,
-                                proxyHeaders: {
-                                    request: {
-                                        "Referer": `${iframeOrigin}/`,
-                                        "Origin": iframeOrigin,
-                                        "User-Agent": YAN_HEADERS["User-Agent"]
-                                    }
-                                }
-                            }
-                        });
-                    }
+                if (iframeSrc && iframeSrc !== "about:blank") {
+                    const resolved = await resolveEmbedToStream(iframeSrc, watchUrl, srv.label, chapterSt);
+                    if (resolved) streams.push(resolved);
                 }
             } catch (err) {
-                // Bỏ qua nếu 1 server phụ lỗi
+                // Bỏ qua server lỗi
             }
         }));
 
@@ -444,38 +456,24 @@ app.get("/stream/:type/:id.json", async (req, res) => {
     }
 });
 
-app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.7 is running!"));
-
-app.get("/debug-stream", async (req, res) => {
+// Route dự phòng kiểm tra nội dung trang embed streamfree.vip
+app.get("/debug-embed", async (req, res) => {
     try {
-        const testUrl = "https://yanhh3d.ee/tu-tien/muc-than-ky/tap-1.html";
-        const watchHtml = await (await fetchWithTimeout(testUrl, { headers: YAN_HEADERS })).text();
-
-        // Kiểm tra xem có tìm thấy thẻ chứa data-post-id không
-        const epTags = [...watchHtml.matchAll(/<[^>]+data-post-id="[^"]+"[^>]*>/gi)].map(m => m[0]);
-        const svBtns = [...watchHtml.matchAll(/<[^>]+class="[^"]*btn3dsv[^"]*"[^>]*>[\s\S]*?<\/[^>]+>/gi)].map(m => m[0]);
-
-        let apiResult = "Chưa gọi được API";
-        if (epTags.length > 0) {
-            const postId = epTags[0].match(/data-post-id="([^"]+)"/i)?.[1];
-            const epNum = epTags[0].match(/data-ep="([^"]+)"/i)?.[1] || "1";
-            const svType = svBtns[0]?.match(/data-type="([^"]+)"/i)?.[1] || "1";
-            const apiUrl = `${YANHH3D_DOMAIN}/player/player.php?action=dox_ajax_player&post_id=${postId}&chapter_st=${epNum}&type=${svType}&sv=1`;
-            const apiRes = await fetchWithTimeout(apiUrl, {
-                headers: { ...YAN_HEADERS, "Referer": testUrl, "X-Requested-With": "XMLHttpRequest" }
-            });
-            apiResult = await apiRes.text();
-        }
-
+        const embedRes = await fetchWithTimeout("https://streamfree.vip/embed/vt/LA9Wufv6", {
+            headers: { ...YAN_HEADERS, "Referer": "https://yanhh3d.ee/tu-tien/muc-than-ky/tap-1.html" }
+        });
+        const html = await embedRes.text();
         res.json({
-            epTagsFound: epTags.slice(0, 3),
-            svBtnsFound: svBtns,
-            apiResult: apiResult.slice(0, 1500)
+            status: embedRes.status,
+            hasM3u8: html.includes(".m3u8"),
+            snippet: html.replace(/\s+/g, " ").slice(0, 1500)
         });
     } catch (e) {
         res.json({ error: e.message });
     }
 });
+
+app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.8 is running!"));
 
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
