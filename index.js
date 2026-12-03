@@ -446,5 +446,36 @@ app.get("/stream/:type/:id.json", async (req, res) => {
 
 app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.7 is running!"));
 
+app.get("/debug-stream", async (req, res) => {
+    try {
+        const testUrl = "https://yanhh3d.ee/tu-tien/muc-than-ky/tap-1.html";
+        const watchHtml = await (await fetchWithTimeout(testUrl, { headers: YAN_HEADERS })).text();
+
+        // Kiểm tra xem có tìm thấy thẻ chứa data-post-id không
+        const epTags = [...watchHtml.matchAll(/<[^>]+data-post-id="[^"]+"[^>]*>/gi)].map(m => m[0]);
+        const svBtns = [...watchHtml.matchAll(/<[^>]+class="[^"]*btn3dsv[^"]*"[^>]*>[\s\S]*?<\/[^>]+>/gi)].map(m => m[0]);
+
+        let apiResult = "Chưa gọi được API";
+        if (epTags.length > 0) {
+            const postId = epTags[0].match(/data-post-id="([^"]+)"/i)?.[1];
+            const epNum = epTags[0].match(/data-ep="([^"]+)"/i)?.[1] || "1";
+            const svType = svBtns[0]?.match(/data-type="([^"]+)"/i)?.[1] || "1";
+            const apiUrl = `${YANHH3D_DOMAIN}/player/player.php?action=dox_ajax_player&post_id=${postId}&chapter_st=${epNum}&type=${svType}&sv=1`;
+            const apiRes = await fetchWithTimeout(apiUrl, {
+                headers: { ...YAN_HEADERS, "Referer": testUrl, "X-Requested-With": "XMLHttpRequest" }
+            });
+            apiResult = await apiRes.text();
+        }
+
+        res.json({
+            epTagsFound: epTags.slice(0, 3),
+            svBtnsFound: svBtns,
+            apiResult: apiResult.slice(0, 1500)
+        });
+    } catch (e) {
+        res.json({ error: e.message });
+    }
+});
+
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
