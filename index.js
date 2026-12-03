@@ -385,21 +385,19 @@ app.get("/stream/:type/:id.json", async (req, res) => {
     }
 });
 
-// Route soi cấu trúc player của yanhh3d.ee
+// Route soi cấu trúc player và JS của yanhh3d.ee
 app.get("/inspect-ep", async (req, res) => {
     try {
         const watchHtml = await (await fetchWithTimeout("https://yanhh3d.ee/tu-tien/tien-nghich/tap-169.html", { headers: YAN_HEADERS })).text();
         
-        // 1. Lấy 1500 ký tự quanh khu vực player / servers-content / iframe
         const playerArea = watchHtml.match(/id="(?:watch-player|player-embed|servers-content)"[\s\S]{0,1500}/i)?.[0] 
             || watchHtml.match(/class="[^"]*player[^"]*"[\s\S]{0,1500}/i)?.[0] 
             || "Không thấy playerArea";
 
-        // 2. Lấy danh sách các file JS của litespeed trên trang xem phim và tìm đoạn gọi servers-content / player
         const jsUrls = [...watchHtml.matchAll(/src="(https:\/\/yanhh3d\.ee\/wp-content\/litespeed\/js\/[^"]+)"/g)].map(m => m[1]);
         let foundAjaxLogic = "Không tìm thấy trong JS";
 
-        for (const jsUrl of jsUrls.slice(-4)) { // Kiểm tra 4 file JS cuối trang (chứa logic theme)
+        for (const jsUrl of jsUrls.slice(-4)) {
             const jsText = await (await fetchWithTimeout(jsUrl, { headers: YAN_HEADERS })).text();
             const idx = jsText.indexOf("servers-content");
             if (idx !== -1) {
@@ -416,3 +414,8 @@ app.get("/inspect-ep", async (req, res) => {
         res.json({ error: e.message });
     }
 });
+
+app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.6 is running!"));
+
+const PORT = process.env.PORT || 7000;
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
