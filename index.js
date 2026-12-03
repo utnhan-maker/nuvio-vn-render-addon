@@ -28,7 +28,6 @@ async function fetchWithTimeout(url, options = {}, timeout = 5000) {
     }
 }
 
-// Hàm bóc tách danh sách thẻ .film-poster từ HTML của yanhh3d.ee
 function parseYanCards(html) {
     const metas = [];
     const blocks = html.split('class="film-poster"');
@@ -43,7 +42,6 @@ function parseYanCards(html) {
             const fullUrl = isHrefFirst ? linkMatch[1] : linkMatch[2];
             const title = (isHrefFirst ? linkMatch[2] : linkMatch[1]).trim();
 
-            // Mã hóa đường dẫn tương đối thành ID an toàn (vd: tu-tien/tien-nghich -> tu-tien~tien-nghich)
             const relPath = fullUrl.replace(YANHH3D_DOMAIN, "").replace(/^\/|\/$/g, "");
             const encodedId = `yan:${relPath.replace(/\//g, "~")}`;
 
@@ -120,7 +118,6 @@ app.get("/catalog/:type/:id/:extra?.json", async (req, res) => {
             const html = await htmlRes.text();
             let metas = parseYanCards(html);
 
-            // Dự phòng: nếu trang /yanhh3d-moi-cap-nhat không có thì lấy thẳng từ trang chủ
             if (metas.length === 0 && !search) {
                 const homeRes = await fetchWithTimeout(YANHH3D_DOMAIN, { headers: YAN_HEADERS });
                 metas = parseYanCards(await homeRes.text());
@@ -174,14 +171,12 @@ app.get("/meta/:type/:id.json", async (req, res) => {
             const posterMatch = html.match(/property="og:image"\s+content="([^"]+)"/i);
             const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i);
 
-            // Trích xuất tất cả link tập phim có trên trang chi tiết
             const videos = [];
             const epRegex = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
             let epMatch;
             while ((epMatch = epRegex.exec(html)) !== null) {
                 const href = epMatch[1];
                 const label = epMatch[2].replace(/<[^>]*>?/gm, "").trim();
-                // Lọc các nút có chữ "Tập" hoặc URL chứa "tap-"
                 if (/tap-\d+/i.test(href) || /^Tập\s*\d+/i.test(label)) {
                     const numMatch = href.match(/tap-(\d+)/i) || label.match(/(\d+)/);
                     const epNum = numMatch ? parseInt(numMatch[1], 10) : videos.length + 1;
@@ -297,7 +292,6 @@ async function extractYanM3u8(watchUrl) {
     const watchRes = await fetchWithTimeout(watchUrl, { headers: YAN_HEADERS });
     const watchHtml = await watchRes.text();
 
-    // 1. Tìm trực tiếp link .m3u8 trong HTML
     const m3u8Match = watchHtml.match(/(https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*)/);
     if (m3u8Match) {
         return [{
@@ -308,7 +302,6 @@ async function extractYanM3u8(watchUrl) {
         }];
     }
 
-    // 2. Tìm qua thẻ <iframe> player
     const iframeMatch = watchHtml.match(/<iframe[^>]+src="([^"]+)"/i);
     if (iframeMatch) {
         const iframeUrl = iframeMatch[1].startsWith("//") ? `https:${iframeMatch[1]}` : iframeMatch[1];
@@ -392,17 +385,12 @@ app.get("/stream/:type/:id.json", async (req, res) => {
     }
 });
 
-// Route soi cấu trúc player của 1 tập phim (dùng nếu bấm vào phim chưa hiện link phát)
+// Route soi cấu trúc player của yanhh3d.ee
 app.get("/inspect-ep", async (req, res) => {
     try {
         const watchHtml = await (await fetchWithTimeout("https://yanhh3d.ee/tu-tien/tien-nghich/tap-169.html", { headers: YAN_HEADERS })).text();
-        
-        // Lấy HTML khu vực chọn server (.player-servers)
         const serverBox = watchHtml.match(/class="[^"]*player-servers[^"]*"[\s\S]{0,1500}/i)?.[0] || "Không thấy player-servers";
-        
-        // Lấy đoạn script chứa admin-ajax ở nửa cuối trang
         const ajaxScript = watchHtml.match(/<script[^>]*>[\s\S]*?admin-ajax\.php[\s\S]*?<\/script>/gi)?.pop() || "Không thấy ajax script";
-        
         res.json({
             serverBox: serverBox.replace(/\s+/g, " ").trim(),
             ajaxScript: ajaxScript.replace(/\s+/g, " ").trim().slice(0, 1500)
@@ -411,3 +399,8 @@ app.get("/inspect-ep", async (req, res) => {
         res.json({ error: e.message });
     }
 });
+
+app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.5 is running!"));
+
+const PORT = process.env.PORT || 7000;
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
