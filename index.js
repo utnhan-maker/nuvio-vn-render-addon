@@ -463,10 +463,12 @@ app.get("/debug-embed", async (req, res) => {
             headers: { ...YAN_HEADERS, "Referer": "https://yanhh3d.ee/tu-tien/muc-than-ky/tap-1.html" }
         });
         const html = await embedRes.text();
+        
+        // Tách phần sau thẻ meta bytecode để xem toàn bộ script giải mã
+        const afterBytecode = html.split('name="bytecode"')[1] || html;
         res.json({
-            status: embedRes.status,
-            hasM3u8: html.includes(".m3u8"),
-            snippet: html.replace(/\s+/g, " ").slice(0, 1500)
+            totalLength: html.length,
+            tailHtml: afterBytecode.slice(0, 4500)
         });
     } catch (e) {
         res.json({ error: e.message });
