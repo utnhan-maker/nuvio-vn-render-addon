@@ -392,5 +392,43 @@ app.get("/stream/:type/:id.json", async (req, res) => {
 
 app.get("/", (req, res) => res.send("KKPhim & NguonC Addon v2.0.0 is running!"));
 
+app.get("/debug-nc", async (req, res) => {
+    try {
+        // 1. Lấy 1 phim mới nhất từ danh sách phim bộ của NguonC
+        const listRes = await fetchWithTimeout(`${NGUONC_API}/films/danh-sach/phim-bo?page=1`);
+        const listJson = await listRes.json();
+        const sampleSlug = listJson?.items?.[0]?.slug;
+
+        if (!sampleSlug) return res.json({ error: "Không lấy được danh sách phim NguonC" });
+
+        // 2. Lấy chi tiết tập 1 của phim đó
+        const detailRes = await fetchWithTimeout(`${NGUONC_API}/film/${sampleSlug}`);
+        const detailJson = await detailRes.json();
+        const firstServer = detailJson?.movie?.episodes?.[0];
+        const firstEp = firstServer?.items?.[0];
+
+        // 3. Kiểm tra nội dung bên trong link embed của NguonC
+        let embedSnippet = "Không có link embed";
+        if (firstEp?.embed) {
+            const embRes = await fetchWithTimeout(firstEp.embed, {
+                headers: {
+                    "User-Agent": COMMON_HEADERS["User-Agent"],
+                    "Referer": "https://phim.nguonc.com/"
+                }
+            });
+            const embHtml = await embRes.text();
+            embedSnippet = embHtml.replace(/\s+/g, " ").slice(0, 2000);
+        }
+
+        res.json({
+            sampleSlug,
+            firstEpData: firstEp,
+            embedSnippet
+        });
+    } catch (e) {
+        res.json({ error: e.message });
+    }
+});
+
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
