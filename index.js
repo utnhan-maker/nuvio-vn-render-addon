@@ -459,26 +459,31 @@ app.get("/stream/:type/:id.json", async (req, res) => {
 // Route dự phòng kiểm tra nội dung trang embed streamfree.vip
 app.get("/debug-embed", async (req, res) => {
     try {
-        const jsRes = await fetchWithTimeout("https://streamfree.vip/public/static/app.15de130c.js", {
-            headers: { ...YAN_HEADERS, "Referer": "https://streamfree.vip/embed/vt/LA9Wufv6" }
-        });
-        const jsText = await jsRes.text();
+        const headers = { ...YAN_HEADERS, "Referer": "https://streamfree.vip/embed/vt/LA9Wufv6" };
+        const [jsApp, js605] = await Promise.all([
+            (await fetchWithTimeout("https://streamfree.vip/public/static/app.15de130c.js", { headers })).text(),
+            (await fetchWithTimeout("https://streamfree.vip/public/static/605.a97ada5f.js", { headers })).text()
+        ]);
 
-        // Tìm đoạn code xử lý thẻ #hrm-player hoặc meta[name="bytecode"]
-        const idxBytecode = jsText.indexOf("bytecode");
-        const idxPlayer = jsText.indexOf("hrm-player");
-        const idxZ65 = jsText.indexOf("Z65");
+        // Tìm tất cả các đường dẫn API (dạng "/api/...", "/embed/...", "/player/...", "/stream/...") trong app.js
+        const apiPaths = [...new Set([...jsApp.matchAll(/["'`](\/(?:api|embed|player|stream|v1|v2|hls|m3u8|video)[^"'`\s]*)["'`]/gi)].map(m => m[1]))];
+
+        // Tìm đoạn code xung quanh chữ "dataset" hoặc "getAttribute" hoặc "uip" (thuộc tính data-uip của #hrm-player)
+        const idxUip = jsApp.indexOf("uip");
+        const idxChecksum = jsApp.indexOf("checksum");
 
         res.json({
-            jsLength: jsText.length,
-            bytecodeLogic: idxBytecode !== -1 ? jsText.slice(Math.max(0, idxBytecode - 500), idxBytecode + 1200) : "Không thấy",
-            playerLogic: idxPlayer !== -1 ? jsText.slice(Math.max(0, idxPlayer - 400), idxPlayer + 1200) : "Không thấy",
-            z65Logic: idxZ65 !== -1 ? jsText.slice(Math.max(0, idxZ65 - 300), idxZ65 + 800) : "Không thấy"
+            js605Length: js605.length,
+            js605Preview: js605.slice(0, 800),
+            apiPathsFound: apiPaths.slice(0, 30),
+            uipContext: idxUip !== -1 ? jsApp.slice(Math.max(0, idxUip - 400), idxUip + 800) : "Không thấy uip",
+            checksumContext: idxChecksum !== -1 ? jsApp.slice(Math.max(0, idxChecksum - 400), idxChecksum + 800) : "Không thấy checksum"
         });
     } catch (e) {
         res.json({ error: e.message });
     }
 });
+
 app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.8 is running!"));
 
 const PORT = process.env.PORT || 7000;
