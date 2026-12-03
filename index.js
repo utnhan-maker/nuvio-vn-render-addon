@@ -408,3 +408,22 @@ app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.3 is running
 
 const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
+// Route soi cấu trúc HTML của yanhh3d.ee
+app.get("/inspect-yan", async (req, res) => {
+    try {
+        const response = await fetchWithTimeout(YANHH3D_DOMAIN, { headers: YAN_HEADERS });
+        const html = await response.text();
+        
+        // Lấy tất cả thẻ <a> có chứa hình ảnh <img> bên trong (thẻ phim)
+        const cards = [];
+        const regex = /<a[^>]+href="([^"]+)"[^>]*>[\s\S]*?<img[^>]+>[\s\S]*?<\/a>/gi;
+        let m;
+        while ((m = regex.exec(html)) !== null && cards.length < 5) {
+            cards.push(m[0].replace(/\s+/g, " ").trim());
+        }
+        res.json({ sampleCards: cards });
+    } catch (err) {
+        res.json({ error: err.message });
+    }
+});
