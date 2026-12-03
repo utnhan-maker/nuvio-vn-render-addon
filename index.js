@@ -390,25 +390,30 @@ app.get("/inspect-ep", async (req, res) => {
     try {
         const watchHtml = await (await fetchWithTimeout("https://yanhh3d.ee/tu-tien/tien-nghich/tap-169.html", { headers: YAN_HEADERS })).text();
         
-        const playerArea = watchHtml.match(/id="(?:watch-player|player-embed|servers-content)"[\s\S]{0,1500}/i)?.[0] 
-            || watchHtml.match(/class="[^"]*player[^"]*"[\s\S]{0,1500}/i)?.[0] 
-            || "Không thấy playerArea";
+        // 1. Lấy 2000 ký tự phía TRƯỚC id="servers-content" (nơi chứa khung player & các thuộc tính data-id)
+        const idxServer = watchHtml.indexOf('id="servers-content"');
+        const beforeServers = idxServer !== -1 ? watchHtml.slice(Math.max(0, idxServer - 2000), idxServer) : "Không thấy";
 
+        // 2. Quét tất cả thẻ <script> nội tuyến (inline) có nhắc tới ajax, server, player, hoặc episode
+        const inlineScripts = [...watchHtml.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/gi)]
+            .map(m => m[1].trim())
+            .filter(s => /ajax|server|episode|player|post_id/i.test(s));
+
+        // 3. Quét tất cả file JS của litespeed tìm từ khóa "admin-ajax" hoặc "ps_-block"
         const jsUrls = [...watchHtml.matchAll(/src="(https:\/\/yanhh3d\.ee\/wp-content\/litespeed\/js\/[^"]+)"/g)].map(m => m[1]);
-        let foundAjaxLogic = "Không tìm thấy trong JS";
-
-        for (const jsUrl of jsUrls.slice(-4)) {
+        const jsMatches = [];
+        for (const jsUrl of jsUrls) {
             const jsText = await (await fetchWithTimeout(jsUrl, { headers: YAN_HEADERS })).text();
-            const idx = jsText.indexOf("servers-content");
-            if (idx !== -1) {
-                foundAjaxLogic = jsText.slice(Math.max(0, idx - 300), idx + 800);
-                break;
+            const pos = jsText.indexOf("ps_-block");
+            if (pos !== -1) {
+                jsMatches.push(jsText.slice(Math.max(0, pos - 400), pos + 600));
             }
         }
 
         res.json({
-            playerArea: playerArea.replace(/\s+/g, " ").trim(),
-            foundAjaxLogic
+            beforeServers: beforeServers.replace(/\s+/g, " ").trim(),
+            inlineScripts,
+            jsMatches
         });
     } catch (e) {
         res.json({ error: e.message });
