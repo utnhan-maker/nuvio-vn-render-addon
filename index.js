@@ -395,22 +395,19 @@ app.get("/stream/:type/:id.json", async (req, res) => {
 // Route soi cấu trúc player của 1 tập phim (dùng nếu bấm vào phim chưa hiện link phát)
 app.get("/inspect-ep", async (req, res) => {
     try {
-        const filmHtml = await (await fetchWithTimeout(`${YANHH3D_DOMAIN}/tu-tien/tien-nghich`, { headers: YAN_HEADERS })).text();
-        const epMatch = filmHtml.match(/href="([^"]*tap-[^"]*)"/i);
-        const watchUrl = epMatch ? (epMatch[1].startsWith("http") ? epMatch[1] : `${YANHH3D_DOMAIN}${epMatch[1]}`) : null;
-        let playerSnippet = "";
-        if (watchUrl) {
-            const watchHtml = await (await fetchWithTimeout(watchUrl, { headers: YAN_HEADERS })).text();
-            const scripts = watchHtml.match(/<script[^>]*>[\s\S]*?(?:m3u8|player|iframe|ajax|source)[\s\S]*?<\/script>/gi) || [];
-            playerSnippet = scripts.join("\n---\n").slice(0, 1500);
-        }
-        res.json({ epFound: watchUrl, playerSnippet });
+        const watchHtml = await (await fetchWithTimeout("https://yanhh3d.ee/tu-tien/tien-nghich/tap-169.html", { headers: YAN_HEADERS })).text();
+        
+        // Lấy HTML khu vực chọn server (.player-servers)
+        const serverBox = watchHtml.match(/class="[^"]*player-servers[^"]*"[\s\S]{0,1500}/i)?.[0] || "Không thấy player-servers";
+        
+        // Lấy đoạn script chứa admin-ajax ở nửa cuối trang
+        const ajaxScript = watchHtml.match(/<script[^>]*>[\s\S]*?admin-ajax\.php[\s\S]*?<\/script>/gi)?.pop() || "Không thấy ajax script";
+        
+        res.json({
+            serverBox: serverBox.replace(/\s+/g, " ").trim(),
+            ajaxScript: ajaxScript.replace(/\s+/g, " ").trim().slice(0, 1500)
+        });
     } catch (e) {
         res.json({ error: e.message });
     }
 });
-
-app.get("/", (req, res) => res.send("KKPhim & YanHH3D.ee Addon v1.0.4 is running!"));
-
-const PORT = process.env.PORT || 7000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
